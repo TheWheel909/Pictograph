@@ -8,8 +8,6 @@
 
 import Foundation
 import UIKit
-import Crashlytics
-import Fabric
 
 @UIApplicationMain
 class AppDelegate: UIResponder, UIApplicationDelegate {
@@ -43,10 +41,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         //Sets the font attributes of the bar button items
         UIBarButtonItem.appearance().setTitleTextAttributes([
             NSAttributedStringKey.foregroundColor: UIColor.white
-        ], for: UIControlState())
-        
-        //Setting up Fabric
-        Fabric.with([Crashlytics()])
+        ], for: UIControlState()
         
         return true
     }
