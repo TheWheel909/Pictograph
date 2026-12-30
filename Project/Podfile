@@ -1,29 +1,25 @@
+
 use_frameworks!
-def pod_list
-  pod 'RNCryptor-objc'
-  pod 'Fabric'
-  pod 'Crashlytics'
-end
 
 target 'Pictograph' do
   platform :ios, '9.0'
-  pod_list
-  pod 'SVProgressHUD'
-  pod 'EAIntroView'
+
+  pod 'RNCryptor-objc', '3.0.2'
+  pod 'SVProgressHUD', '2.0.3'
+  pod 'EAIntroView', '2.10.0'
 end
 
 target 'Pictograph Mac' do
   platform :osx, '10.11'
-  pod 'Sparkle'
-  pod_list
+
+  pod 'Sparkle', '1.17.0'
+  pod 'RNCryptor-objc', '3.0.2'
 end
 
 target 'PictographTests' do
-
 end
 
 target 'PictographUITests' do
-
 end
 
 post_install do |installer|
