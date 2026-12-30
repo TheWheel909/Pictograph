@@ -6,7 +6,7 @@ name: Universal iOS IPA Builder
 # ==========================================
 
 env:
-  IPA_NAME: MyApp
+  IPA_NAME: Photograph
   PROJECT_PATH: ""
   SCHEME: ""
   CONFIGURATION: Release
@@ -28,7 +28,7 @@ on:
 
 jobs:
   build:
-    runs-on: macos-26
+    runs-on: macos-26-intel
 
     steps:
       - name: Checkout repository
