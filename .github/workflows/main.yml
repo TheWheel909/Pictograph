@@ -3,184 +3,143 @@ name: Universal iOS IPA Builder
 
 on:
   workflow_dispatch:
-    inputs:
-      project_path:
-        description: 'Xcode project/workspace path (blank = auto-detect)'
-        required: false
-        type: string
-        default: ''
+  push:
+    branches:
+      - main
 
-      scheme:
-        description: 'Xcode scheme (blank = auto-detect)'
-        required: false
-        type: string
-        default: ''
+# ==========================================
+# CHANGE THESE SETTINGS
+# ==========================================
 
-      configuration:
-        description: 'Build configuration'
-        required: true
-        type: choice
-        options:
-          - Release
-          - Debug
-        default: Release
-
-      ipa_name:
-        description: 'Output IPA name (without .ipa)'
-        required: true
-        type: string
-        default: MyApp
-
-      runner:
-        description: 'macOS runner'
-        required: true
-        type: choice
-        options:
-          - macos-15-intel
-          - macos-15
-        default: macos-15-intel
-
-permissions:
-  contents: read
+env:
+  IPA_NAME: MyApp
+  PROJECT_PATH: ""
+  SCHEME: ""
+  CONFIGURATION: Release
 
 jobs:
   build:
-    name: Build iOS IPA
-    runs-on: ${{ inputs.runner }}
+    runs-on: macos-26
 
     steps:
-      - name: Download source code
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install Xcode tools
-        run: |
-          xcodebuild -version
-          xcode-select -p
+      - name: Show Xcode version
+        run: xcodebuild -version
 
-      - name: Find Xcode project
-        id: project
-        env:
-          PROJECT_INPUT: ${{ inputs.project_path }}
+      # ==========================================
+      # DETECT PROJECT AND SCHEME
+      # ==========================================
+
+      - name: Detect Xcode project
         shell: bash
         run: |
-          set -e
+          PROJECT_PATH="${PROJECT_PATH}"
 
-          if [ -n "$PROJECT_INPUT" ]; then
-            PROJECT="$PROJECT_INPUT"
+          if [ -z "$PROJECT_PATH" ]; then
+            WORKSPACE=$(find . -maxdepth 4 -name "*.xcworkspace" \
+              -not -path "*/Pods/*" | head -n 1)
+
+            PROJECT=$(find . -maxdepth 4 -name "*.xcodeproj" \
+              -not -path "*/Pods/*" | head -n 1)
+
+            if [ -n "$WORKSPACE" ]; then
+              echo "BUILD_TYPE=workspace" >> "$GITHUB_ENV"
+              echo "BUILD_PATH=$WORKSPACE" >> "$GITHUB_ENV"
+            elif [ -n "$PROJECT" ]; then
+              echo "BUILD_TYPE=project" >> "$GITHUB_ENV"
+              echo "BUILD_PATH=$PROJECT" >> "$GITHUB_ENV"
+            else
+              echo "No Xcode project found!"
+              exit 1
+            fi
           else
-            PROJECT=$(find . -maxdepth 5 \
-              \( -name '*.xcworkspace' -o -name '*.xcodeproj' \) \
-              -not -path '*/Pods/*' \
-              -not -path '*/Carthage/*' \
-              | grep -m1 -E '\.(xcworkspace|xcodeproj)$' || true)
+            if [[ "$PROJECT_PATH" == *.xcworkspace ]]; then
+              echo "BUILD_TYPE=workspace" >> "$GITHUB_ENV"
+            else
+              echo "BUILD_TYPE=project" >> "$GITHUB_ENV"
+            fi
+
+            echo "BUILD_PATH=$PROJECT_PATH" >> "$GITHUB_ENV"
           fi
 
-          if [ -z "$PROJECT" ] || [ ! -e "$PROJECT" ]; then
-            echo "::error::No Xcode project or workspace found."
+      - name: Detect scheme
+        shell: bash
+        run: |
+          if [ "$BUILD_TYPE" = "workspace" ]; then
+            LIST=$(xcodebuild -list -workspace "$BUILD_PATH")
+          else
+            LIST=$(xcodebuild -list -project "$BUILD_PATH")
+          fi
+
+          echo "$LIST"
+
+          if [ -n "$SCHEME" ]; then
+            SELECTED_SCHEME="$SCHEME"
+          else
+            SELECTED_SCHEME=$(echo "$LIST" |
+              awk '/Schemes:/ {found=1; next} found && NF {gsub(/^[ \t]+/, ""); print; exit}')
+          fi
+
+          if [ -z "$SELECTED_SCHEME" ]; then
+            echo "Could not detect a scheme!"
             exit 1
           fi
 
-          echo "Found: $PROJECT"
-          echo "project=$PROJECT" >> "$GITHUB_OUTPUT"
+          echo "Using scheme: $SELECTED_SCHEME"
+          echo "BUILD_SCHEME=$SELECTED_SCHEME" >> "$GITHUB_ENV"
 
-          if [[ "$PROJECT" == *.xcworkspace ]]; then
-            echo "type=workspace" >> "$GITHUB_OUTPUT"
+      # ==========================================
+      # BUILD
+      # ==========================================
+
+      - name: Resolve packages
+        run: |
+          if [ "$BUILD_TYPE" = "workspace" ]; then
+            xcodebuild -resolvePackageDependencies \
+              -workspace "$BUILD_PATH" \
+              -scheme "$BUILD_SCHEME"
           else
-            echo "type=project" >> "$GITHUB_OUTPUT"
+            xcodebuild -resolvePackageDependencies \
+              -project "$BUILD_PATH" \
+              -scheme "$BUILD_SCHEME"
           fi
 
-      - name: Detect build scheme
-        id: scheme
-        env:
-          PROJECT: ${{ steps.project.outputs.project }}
-          PROJECT_TYPE: ${{ steps.project.outputs.type }}
-          SCHEME_INPUT: ${{ inputs.scheme }}
+      - name: Build iOS app
         shell: bash
         run: |
-          set -e
-
-          if [ "$PROJECT_TYPE" = "workspace" ]; then
-            LIST=$(xcodebuild -list -json -workspace "$PROJECT")
+          if [ "$BUILD_TYPE" = "workspace" ]; then
+            PROJECT_ARG=(-workspace "$BUILD_PATH")
           else
-            LIST=$(xcodebuild -list -json -project "$PROJECT")
+            PROJECT_ARG=(-project "$BUILD_PATH")
           fi
 
-          if [ -n "$SCHEME_INPUT" ]; then
-            SCHEME="$SCHEME_INPUT"
-          else
-            SCHEME=$(echo "$LIST" | jq -r '
-              (.workspace.schemes // .project.schemes // [])[0] // empty
-            ')
-          fi
+          set -o pipefail
 
-          if [ -z "$SCHEME" ]; then
-            echo "::error::No Xcode scheme found. Enter one manually."
-            echo "$LIST"
-            exit 1
-          fi
+          xcodebuild \
+            "${PROJECT_ARG[@]}" \
+            -scheme "$BUILD_SCHEME" \
+            -configuration "$CONFIGURATION" \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            build | tee build.log
 
-          echo "Selected scheme: $SCHEME"
-          echo "scheme=$SCHEME" >> "$GITHUB_OUTPUT"
-
-      - name: Resolve dependencies
-        env:
-          PROJECT: ${{ steps.project.outputs.project }}
-          PROJECT_TYPE: ${{ steps.project.outputs.type }}
-          SCHEME: ${{ steps.scheme.outputs.scheme }}
-        run: |
-          if [ "$PROJECT_TYPE" = "workspace" ]; then
-            xcodebuild -resolvePackageDependencies \
-              -workspace "$PROJECT" -scheme "$SCHEME"
-          else
-            xcodebuild -resolvePackageDependencies \
-              -project "$PROJECT" -scheme "$SCHEME"
-          fi
-
-      - name: Build iOS application
-        env:
-          PROJECT: ${{ steps.project.outputs.project }}
-          PROJECT_TYPE: ${{ steps.project.outputs.type }}
-          SCHEME: ${{ steps.scheme.outputs.scheme }}
-          CONFIGURATION: ${{ inputs.configuration }}
-        run: |
-          if [ "$PROJECT_TYPE" = "workspace" ]; then
-            xcodebuild build \
-              -workspace "$PROJECT" \
-              -scheme "$SCHEME" \
-              -configuration "$CONFIGURATION" \
-              -destination 'generic/platform=iOS' \
-              -derivedDataPath build \
-              CODE_SIGNING_ALLOWED=NO
-          else
-            xcodebuild build \
-              -project "$PROJECT" \
-              -scheme "$SCHEME" \
-              -configuration "$CONFIGURATION" \
-              -destination 'generic/platform=iOS' \
-              -derivedDataPath build \
-              CODE_SIGNING_ALLOWED=NO
-          fi
+      # ==========================================
+      # PACKAGE IPA
+      # ==========================================
 
       - name: Package IPA
-        env:
-          CONFIGURATION: ${{ inputs.configuration }}
-          IPA_NAME: ${{ inputs.ipa_name }}
         shell: bash
         run: |
-          set -e
-
-          PRODUCTS="build/Build/Products/$CONFIGURATION-iphoneos"
-
-          if [ ! -d "$PRODUCTS" ]; then
-            echo "::error::Build products directory not found."
-            exit 1
-          fi
-
-          APP=$(find "$PRODUCTS" -maxdepth 1 \
-            -type d -name '*.app' | head -n 1)
+          APP=$(find build/Build/Products \
+            -maxdepth 3 -name "*.app" -type d \
+            | head -n 1)
 
           if [ -z "$APP" ]; then
-            echo "::error::No iOS app found in build products."
+            echo "No app found!"
             exit 1
           fi
 
@@ -189,16 +148,24 @@ jobs:
           mkdir -p Payload
           cp -R "$APP" Payload/
 
-          cd .
           ditto -c -k --sequesterRsrc --keepParent \
             Payload "${IPA_NAME}.ipa"
 
-          echo "Created ${IPA_NAME}.ipa"
+      # ==========================================
+      # DOWNLOAD
+      # ==========================================
 
-      - name: Upload IPA artifact
+      - name: Upload IPA
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ inputs.ipa_name }}-IPA
-          path: ${{ inputs.ipa_name }}.ipa
+          name: ${{ env.IPA_NAME }}
+          path: ${{ env.IPA_NAME }}.ipa
           if-no-files-found: error
-          retention-days: 7
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Build-Log
+          path: build.log
+          if-no-files-found: ignore
