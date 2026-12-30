@@ -6,7 +6,7 @@ name: Universal iOS IPA Builder
 # ==========================================
 
 env:
-  IPA_NAME: Photograph
+  IPA_NAME: Pictograph
   PROJECT_PATH: ""
   SCHEME: ""
   CONFIGURATION: Release
@@ -28,9 +28,13 @@ on:
 
 jobs:
   build:
-    runs-on: macos-26-intel
+    runs-on: macos-26
 
     steps:
+      # ==========================================
+      # CHECKOUT
+      # ==========================================
+
       - name: Checkout repository
         uses: actions/checkout@v4
 
@@ -38,6 +42,44 @@ jobs:
         run: |
           xcodebuild -version
           xcodebuild -showsdks
+
+      # ==========================================
+      # INSTALL COCOAPODS
+      # ==========================================
+
+      - name: Install CocoaPods dependencies
+        shell: bash
+        run: |
+          PODFILE=$(find . \
+            -name Podfile \
+            -not -path "*/Pods/*" \
+            -not -path "*/.git/*" \
+            | head -n 1)
+
+          if [ -n "$PODFILE" ]; then
+            echo "Found Podfile: $PODFILE"
+
+            if ! command -v pod >/dev/null 2>&1; then
+              brew install cocoapods
+            fi
+
+            POD_DIR=$(dirname "$PODFILE")
+
+            cd "$POD_DIR"
+
+            pod install
+
+            echo "CocoaPods installation complete!"
+
+          else
+            echo "No Podfile found."
+
+            if find . -type d -name Pods \
+              -not -path "*/.git/*" | grep -q .; then
+              echo "WARNING: Pods folder exists but no Podfile was found."
+              echo "Cannot automatically install or update dependencies."
+            fi
+          fi
 
       # ==========================================
       # DETECT PROJECT / WORKSPACE
@@ -58,13 +100,17 @@ jobs:
 
           else
 
-            WORKSPACE=$(find . -maxdepth 5 \
+            WORKSPACE=$(find . -maxdepth 6 \
               -name "*.xcworkspace" \
-              -not -path "*/Pods/*" | head -n 1)
+              -not -path "*/Pods/*" \
+              -not -path "*/.git/*" \
+              | head -n 1)
 
-            PROJECT=$(find . -maxdepth 5 \
+            PROJECT=$(find . -maxdepth 6 \
               -name "*.xcodeproj" \
-              -not -path "*/Pods/*" | head -n 1)
+              -not -path "*/Pods/*" \
+              -not -path "*/.git/*" \
+              | head -n 1)
 
             if [ -n "$WORKSPACE" ]; then
               echo "BUILD_TYPE=workspace" >> "$GITHUB_ENV"
@@ -81,8 +127,8 @@ jobs:
 
           fi
 
-          echo "Detected project type and path:"
-          cat "$GITHUB_ENV"
+          echo "Detected type: $(grep BUILD_TYPE "$GITHUB_ENV" | tail -n 1)"
+          echo "Detected path: $(grep BUILD_PATH "$GITHUB_ENV" | tail -n 1)"
 
       # ==========================================
       # DETECT SCHEME
@@ -119,10 +165,10 @@ jobs:
           echo "BUILD_SCHEME=$SELECTED_SCHEME" >> "$GITHUB_ENV"
 
       # ==========================================
-      # RESOLVE PACKAGES
+      # RESOLVE DEPENDENCIES
       # ==========================================
 
-      - name: Resolve dependencies
+      - name: Resolve Swift packages
         shell: bash
         run: |
           if [ "$BUILD_TYPE" = "workspace" ]; then
@@ -138,7 +184,7 @@ jobs:
           fi
 
       # ==========================================
-      # SHOW IMPORTANT BUILD SETTINGS
+      # INSPECT BUILD SETTINGS
       # ==========================================
 
       - name: Inspect build settings
@@ -164,7 +210,6 @@ jobs:
       # ==========================================
 
       - name: Build iOS app
-        id: build
         shell: bash
         run: |
           if [ "$BUILD_TYPE" = "workspace" ]; then
@@ -186,7 +231,7 @@ jobs:
             build 2>&1 | tee build.log
 
       # ==========================================
-      # DISPLAY ERRORS IF BUILD FAILS
+      # SHOW BUILD ERRORS
       # ==========================================
 
       - name: Show build errors
@@ -211,9 +256,11 @@ jobs:
         shell: bash
         run: |
           APP=$(find build/Build/Products \
-            -maxdepth 3 \
+            -maxdepth 4 \
             -name "*.app" \
-            -type d | head -n 1)
+            -type d \
+            | grep -v "\.appex" \
+            | head -n 1)
 
           if [ -z "$APP" ]; then
             echo "No built app found!"
@@ -223,12 +270,13 @@ jobs:
           echo "Found app: $APP"
 
           mkdir -p Payload
+
           cp -R "$APP" Payload/
 
           ditto -c -k --sequesterRsrc --keepParent \
             Payload "${IPA_NAME}.ipa"
 
-          echo "Created ${IPA_NAME}.ipa"
+          echo "IPA created: ${IPA_NAME}.ipa"
 
       # ==========================================
       # UPLOAD IPA
