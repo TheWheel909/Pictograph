@@ -1,302 +1,249 @@
 
-name: Universal iOS IPA Builder
-
-# ==========================================
-# SETTINGS - CHANGE THESE
-# ==========================================
-
-env:
-  IPA_NAME: Pictograph
-  PROJECT_PATH: ""
-  SCHEME: ""
-  CONFIGURATION: Release
-
-# ==========================================
-# BUILD TRIGGERS
-# ==========================================
+name: Build Pictograph IPA
 
 on:
   workflow_dispatch:
-
   push:
     branches:
       - master
 
-# ==========================================
-# BUILD JOB
-# ==========================================
+env:
+  IPA_NAME: Pictograph
+  PROJECT_PATH: ""
+  SCHEME: "Pictograph Debug"
+  CONFIGURATION: Release
 
 jobs:
   build:
     runs-on: macos-26-intel
 
     steps:
-      # ==========================================
-      # CHECKOUT
-      # ==========================================
-
+      # 1. Download repository
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Show Xcode version
+      # 2. Search for old dependency usage
+      - name: Search source code
         run: |
-          xcodebuild -version
-          xcodebuild -showsdks
+          echo "Searching for Fabric and Crashlytics..."
 
-      # ==========================================
-      # INSTALL COCOAPODS
-      # ==========================================
+          grep -RniE 'Crashlytics|Fabric|CLSLog|Answers' \
+            --include='*.swift' \
+            --include='*.m' \
+            --include='*.mm' \
+            --include='*.h' \
+            --exclude-dir=Pods \
+            --exclude-dir=.git \
+            . || true
 
-      - name: Install CocoaPods dependencies
-        shell: bash
+      # 3. Install CocoaPods
+      - name: Install CocoaPods
         run: |
-          PODFILE=$(find . \
-            -name Podfile \
-            -not -path "*/Pods/*" \
-            -not -path "*/.git/*" \
-            | head -n 1)
-
-          if [ -n "$PODFILE" ]; then
-            echo "Found Podfile: $PODFILE"
-
-            if ! command -v pod >/dev/null 2>&1; then
-              brew install cocoapods
-            fi
-
-            POD_DIR=$(dirname "$PODFILE")
-
-            cd "$POD_DIR"
-
-            pod install
-
-            echo "CocoaPods installation complete!"
-
+          if find . -name Podfile -not -path '*/Pods/*' | grep -q .; then
+            sudo gem install cocoapods
+            pod --version
           else
             echo "No Podfile found."
-
-            if find . -type d -name Pods \
-              -not -path "*/.git/*" | grep -q .; then
-              echo "WARNING: Pods folder exists but no Podfile was found."
-              echo "Cannot automatically install or update dependencies."
-            fi
           fi
 
-      # ==========================================
-      # DETECT PROJECT / WORKSPACE
-      # ==========================================
+      # 4. Install dependencies
+      - name: Install project dependencies
+        run: |
+          PODFILE=$(find . -name Podfile \
+            -not -path '*/Pods/*' | head -n 1)
 
+          if [ -n "$PODFILE" ]; then
+            POD_DIR=$(dirname "$PODFILE")
+
+            echo "Found Podfile: $PODFILE"
+
+            cd "$POD_DIR"
+            pod install --verbose 2>&1 | tee "$GITHUB_WORKSPACE/pod-install.log"
+
+            cd "$GITHUB_WORKSPACE"
+          else
+            echo "No Podfile found."
+          fi
+
+      # 5. Detect Xcode project or workspace
       - name: Detect Xcode project
-        shell: bash
         run: |
           if [ -n "$PROJECT_PATH" ]; then
-
-            if [[ "$PROJECT_PATH" == *.xcworkspace ]]; then
-              echo "BUILD_TYPE=workspace" >> "$GITHUB_ENV"
-            else
-              echo "BUILD_TYPE=project" >> "$GITHUB_ENV"
-            fi
-
-            echo "BUILD_PATH=$PROJECT_PATH" >> "$GITHUB_ENV"
-
+            PROJECT="$PROJECT_PATH"
           else
+            WORKSPACE=$(find . -name '*.xcworkspace' \
+              -not -path '*/Pods/*' | head -n 1)
 
-            WORKSPACE=$(find . -maxdepth 6 \
-              -name "*.xcworkspace" \
-              -not -path "*/Pods/*" \
-              -not -path "*/.git/*" \
-              | head -n 1)
-
-            PROJECT=$(find . -maxdepth 6 \
-              -name "*.xcodeproj" \
-              -not -path "*/Pods/*" \
-              -not -path "*/.git/*" \
-              | head -n 1)
+            PROJECT_FILE=$(find . -name '*.xcodeproj' \
+              -not -path '*/Pods/*' | head -n 1)
 
             if [ -n "$WORKSPACE" ]; then
-              echo "BUILD_TYPE=workspace" >> "$GITHUB_ENV"
-              echo "BUILD_PATH=$WORKSPACE" >> "$GITHUB_ENV"
-
-            elif [ -n "$PROJECT" ]; then
-              echo "BUILD_TYPE=project" >> "$GITHUB_ENV"
-              echo "BUILD_PATH=$PROJECT" >> "$GITHUB_ENV"
-
+              PROJECT="$WORKSPACE"
+            elif [ -n "$PROJECT_FILE" ]; then
+              PROJECT="$PROJECT_FILE"
             else
-              echo "No Xcode project or workspace found!"
+              echo "No Xcode workspace or project found."
               exit 1
             fi
-
           fi
 
-          echo "Detected type: $(grep BUILD_TYPE "$GITHUB_ENV" | tail -n 1)"
-          echo "Detected path: $(grep BUILD_PATH "$GITHUB_ENV" | tail -n 1)"
-
-      # ==========================================
-      # DETECT SCHEME
-      # ==========================================
-
-      - name: Detect scheme
-        shell: bash
-        run: |
-          if [ "$BUILD_TYPE" = "workspace" ]; then
-            LIST=$(xcodebuild -list -workspace "$BUILD_PATH")
+          if [[ "$PROJECT" == *.xcworkspace ]]; then
+            PROJECT_TYPE=workspace
+          elif [[ "$PROJECT" == *.xcodeproj ]]; then
+            PROJECT_TYPE=project
           else
-            LIST=$(xcodebuild -list -project "$BUILD_PATH")
-          fi
-
-          echo "$LIST"
-
-          if [ -n "$SCHEME" ]; then
-            SELECTED_SCHEME="$SCHEME"
-          else
-            SELECTED_SCHEME=$(echo "$LIST" |
-              awk '/Schemes:/ {found=1; next} found && NF {
-                gsub(/^[ \t]+/, "")
-                print
-                exit
-              }')
-          fi
-
-          if [ -z "$SELECTED_SCHEME" ]; then
-            echo "Could not detect a scheme!"
+            echo "Invalid project path: $PROJECT"
             exit 1
           fi
 
-          echo "Selected scheme: $SELECTED_SCHEME"
-          echo "BUILD_SCHEME=$SELECTED_SCHEME" >> "$GITHUB_ENV"
+          echo "PROJECT=$PROJECT" >> "$GITHUB_ENV"
+          echo "PROJECT_TYPE=$PROJECT_TYPE" >> "$GITHUB_ENV"
 
-      # ==========================================
-      # RESOLVE DEPENDENCIES
-      # ==========================================
+          echo "Selected project: $PROJECT"
+          echo "Project type: $PROJECT_TYPE"
 
+      # 6. Detect or use configured scheme
+      - name: Detect scheme
+        run: |
+          if [ -n "$SCHEME" ]; then
+            echo "Using configured scheme: $SCHEME"
+            echo "SCHEME=$SCHEME" >> "$GITHUB_ENV"
+            exit 0
+          fi
+
+          if [ "$PROJECT_TYPE" = "workspace" ]; then
+            xcodebuild -list -workspace "$PROJECT" | tee schemes.log
+          else
+            xcodebuild -list -project "$PROJECT" | tee schemes.log
+          fi
+
+          echo "Set SCHEME at the top of this workflow if automatic detection is needed."
+
+          exit 1
+
+      # 7. Inspect bridging header
+      - name: Inspect bridging header
+        run: |
+          echo "Searching for bridging headers..."
+
+          find Project -type f \( \
+            -name '*Bridging-Header.h' -o \
+            -name '*.pch' \
+          \) -print || true
+
+          echo "Searching Objective-C imports..."
+
+          grep -RniE '#import|@import' \
+            --include='*.h' \
+            --include='*.pch' \
+            Project/iOS 2>/dev/null || true
+
+      # 8. Resolve Swift packages
       - name: Resolve Swift packages
-        shell: bash
         run: |
-          if [ "$BUILD_TYPE" = "workspace" ]; then
-            xcodebuild \
-              -resolvePackageDependencies \
-              -workspace "$BUILD_PATH" \
-              -scheme "$BUILD_SCHEME"
+          if [ "$PROJECT_TYPE" = "workspace" ]; then
+            xcodebuild -resolvePackageDependencies \
+              -workspace "$PROJECT" \
+              -scheme "$SCHEME"
           else
-            xcodebuild \
-              -resolvePackageDependencies \
-              -project "$BUILD_PATH" \
-              -scheme "$BUILD_SCHEME"
+            xcodebuild -resolvePackageDependencies \
+              -project "$PROJECT" \
+              -scheme "$SCHEME"
           fi
 
-      # ==========================================
-      # INSPECT BUILD SETTINGS
-      # ==========================================
-
-      - name: Inspect build settings
-        shell: bash
+      # 9. Build unsigned application
+      - name: Build unsigned app
         run: |
-          if [ "$BUILD_TYPE" = "workspace" ]; then
-            PROJECT_ARG=(-workspace "$BUILD_PATH")
-          else
-            PROJECT_ARG=(-project "$BUILD_PATH")
-          fi
-
-          xcodebuild \
-            "${PROJECT_ARG[@]}" \
-            -scheme "$BUILD_SCHEME" \
-            -configuration "$CONFIGURATION" \
-            -showBuildSettings 2>/dev/null |
-            grep -E \
-            "SWIFT_OBJC_BRIDGING_HEADER|IPHONEOS_DEPLOYMENT_TARGET|SWIFT_VERSION" \
-            || true
-
-      # ==========================================
-      # BUILD APP
-      # ==========================================
-
-      - name: Build iOS app
-        shell: bash
-        run: |
-          if [ "$BUILD_TYPE" = "workspace" ]; then
-            PROJECT_ARG=(-workspace "$BUILD_PATH")
-          else
-            PROJECT_ARG=(-project "$BUILD_PATH")
-          fi
-
           set -o pipefail
 
-          xcodebuild \
-            "${PROJECT_ARG[@]}" \
-            -scheme "$BUILD_SCHEME" \
-            -configuration "$CONFIGURATION" \
-            -sdk iphoneos \
-            -destination 'generic/platform=iOS' \
-            -derivedDataPath build \
-            CODE_SIGNING_ALLOWED=NO \
-            build 2>&1 | tee build.log
+          if [ "$PROJECT_TYPE" = "workspace" ]; then
+            xcodebuild \
+              -workspace "$PROJECT" \
+              -scheme "$SCHEME" \
+              -configuration "$CONFIGURATION" \
+              -sdk iphoneos \
+              -destination 'generic/platform=iOS' \
+              -derivedDataPath build \
+              CODE_SIGNING_ALLOWED=NO \
+              CODE_SIGNING_REQUIRED=NO \
+              CODE_SIGN_IDENTITY="" \
+              build 2>&1 | tee build.log
+          else
+            xcodebuild \
+              -project "$PROJECT" \
+              -scheme "$SCHEME" \
+              -configuration "$CONFIGURATION" \
+              -sdk iphoneos \
+              -destination 'generic/platform=iOS' \
+              -derivedDataPath build \
+              CODE_SIGNING_ALLOWED=NO \
+              CODE_SIGNING_REQUIRED=NO \
+              CODE_SIGN_IDENTITY="" \
+              build 2>&1 | tee build.log
+          fi
 
-      # ==========================================
-      # SHOW BUILD ERRORS
-      # ==========================================
-
-      - name: Show build errors
-        if: failure()
-        shell: bash
+      # 10. Extract actual compiler errors
+      - name: Show actual build errors
+        if: always()
         run: |
           echo "=================================="
-          echo "BUILD ERRORS"
+          echo "          XCODE ERRORS"
           echo "=================================="
 
           if [ -f build.log ]; then
-            grep -n -i -E \
-              "error:|fatal error:|bridging header|SwiftGeneratePch" \
-              build.log | head -n 100 || true
+            grep -n -B 5 -A 10 "error:" build.log \
+              | head -n 200 || true
+
+            echo ""
+            echo "=================================="
+            echo "       BUILD FAILURE SUMMARY"
+            echo "=================================="
+
+            grep -n -A 15 "The following build commands failed" \
+              build.log || true
+          else
+            echo "No build.log was generated."
           fi
 
-      # ==========================================
-      # PACKAGE IPA
-      # ==========================================
-
+      # 11. Package IPA
       - name: Package IPA
-        shell: bash
+        if: success()
         run: |
           APP=$(find build/Build/Products \
-            -maxdepth 4 \
-            -name "*.app" \
-            -type d \
-            | grep -v "\.appex" \
+            -name '*.app' \
+            -not -path '*/PlugIns/*' \
             | head -n 1)
 
           if [ -z "$APP" ]; then
-            echo "No built app found!"
+            echo "No app found."
             exit 1
           fi
 
-          echo "Found app: $APP"
+          echo "Packaging: $APP"
 
           mkdir -p Payload
-
           cp -R "$APP" Payload/
 
-          ditto -c -k --sequesterRsrc --keepParent \
-            Payload "${IPA_NAME}.ipa"
+          zip -r "${IPA_NAME}.ipa" Payload
 
-          echo "IPA created: ${IPA_NAME}.ipa"
+          echo "IPA created successfully."
 
-      # ==========================================
-      # UPLOAD IPA
-      # ==========================================
-
+      # 12. Upload IPA
       - name: Upload IPA
+        if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ env.IPA_NAME }}
+          name: ${{ env.IPA_NAME }}-unsigned-IPA
           path: ${{ env.IPA_NAME }}.ipa
-          if-no-files-found: error
 
-      # ==========================================
-      # UPLOAD BUILD LOG
-      # ==========================================
-
-      - name: Upload build log
+      # 13. Upload diagnostic logs
+      - name: Upload build logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: Build-Log
-          path: build.log
+          name: Pictograph-build-logs
+          path: |
+            build.log
+            pod-install.log
+            schemes.log
           if-no-files-found: ignore
